@@ -278,14 +278,66 @@ func TestMergeDecks(t *testing.T) {
 }
 
 func TestParseRunURL_PrivateDeck(t *testing.T) {
-	ref, err := ParseRunURL(DefaultDecks, "https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/gs/qe-private-deck/pr-logs/pull/openshift_release/87540/rehearse-87540-pull-ci-x/2113466804234883072")
-	if err != nil {
-		t.Fatalf("ParseRunURL: %v", err)
-	}
-	if ref.Deck.Name != "qe-private" || ref.PR != "87540" || ref.Job != "rehearse-87540-pull-ci-x" {
-		t.Errorf("unexpected ref: %+v", ref)
+	const run = "qe-private-deck/pr-logs/pull/openshift_release/87540/rehearse-87540-pull-ci-x/2113466804234883072"
+	for name, u := range map[string]string{
+		"deck":              "https://qe-private-deck-ci.apps.master.ci.devcluster.openshift.com/view/gs/" + run,
+		"gcsweb":            "https://gcsweb-qe-private-deck-ci.apps.master.ci.devcluster.openshift.com/gcs/" + run + "/",
+		"old app.ci deck":   "https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/gs/" + run,
+		"old app.ci gcsweb": "https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/" + run + "/build-log.txt",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ref, err := ParseRunURL(DefaultDecks, u)
+			if err != nil {
+				t.Fatalf("ParseRunURL: %v", err)
+			}
+			if ref.Deck.Name != "qe-private" || ref.PR != "87540" || ref.Job != "rehearse-87540-pull-ci-x" {
+				t.Errorf("unexpected ref: %+v", ref)
+			}
+			// Runs are read from the current hosts, whatever host the link names.
+			if got := ref.ObjectURL("build-log.txt"); got != "https://gcsweb-qe-private-deck-ci.apps.master.ci.devcluster.openshift.com/gcs/"+run+"/build-log.txt" {
+				t.Errorf("ObjectURL = %q", got)
+			}
+			if got := ref.SpyglassURL(); got != "https://qe-private-deck-ci.apps.master.ci.devcluster.openshift.com/view/gs/"+run {
+				t.Errorf("SpyglassURL = %q", got)
+			}
+		})
 	}
 	if _, err := ParseRunURL(DefaultDecks, "https://prow.ci.openshift.org/view/gs/qe-private-deck/logs/j/1"); err == nil {
 		t.Error("the private bucket must not resolve through the public deck host")
+	}
+}
+
+func TestDefaultDecks_TokenOnlyForCurrentHosts(t *testing.T) {
+	for _, d := range DefaultDecks {
+		if d.TokenEnv == "" {
+			continue
+		}
+		for _, h := range d.authHosts() {
+			if strings.Contains(h, ".apps.ci.l2s4.p1.openshiftapps.com") {
+				t.Errorf("deck %q sends its token to the old app.ci host %s", d.Name, h)
+			}
+			if containsHost(d.ExtraHosts, h) {
+				t.Errorf("deck %q: %s is both a token host and an extra host", d.Name, h)
+			}
+		}
+	}
+}
+
+func TestAuthError_NamesTheDeckHost(t *testing.T) {
+	d, err := DeckByName(DefaultDecks, "qe-private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rejected := range []bool{false, true} {
+		msg := d.authError(rejected).Error()
+		if !strings.Contains(msg, "qe-private-deck-ci.apps.master.ci.devcluster.openshift.com") || !strings.Contains(msg, DefaultTokenEnv) {
+			t.Errorf("rejected=%v: message should name the deck host and the variable: %s", rejected, msg)
+		}
+		if rejected && !strings.Contains(msg, "another cluster") {
+			t.Errorf("a rejected token may belong to another cluster; the message should say so: %s", msg)
+		}
+	}
+	if msg := (&AuthError{Deck: "x", TokenEnv: "T"}).Error(); !strings.Contains(msg, "the cluster that serves the deck") {
+		t.Errorf("message without a host: %s", msg)
 	}
 }

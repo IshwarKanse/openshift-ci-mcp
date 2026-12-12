@@ -143,13 +143,23 @@ func TestParseRunURL(t *testing.T) {
 		},
 		{
 			name:     "gcsweb file inside a batch run",
-			url:      "https://gcsweb-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/test-platform-results-public/pr-logs/pull/batch/pull-ci-x/7/artifacts/e2e/step/build-log.txt",
+			url:      "https://gcs.ci.openshift.org/gcs/test-platform-results-public/pr-logs/pull/batch/pull-ci-x/7/artifacts/e2e/step/build-log.txt",
 			wantPath: "pr-logs/pull/batch/pull-ci-x/7", wantJob: "pull-ci-x", wantB: "7",
 		},
 		{
 			name:     "gcsweb file inside a periodic run",
-			url:      "https://gcsweb-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/test-platform-results-public/logs/periodic-x/123/artifacts/e2e/step/build-log.txt",
+			url:      "https://gcs.ci.openshift.org/gcs/test-platform-results-public/logs/periodic-x/123/artifacts/e2e/step/build-log.txt",
 			wantPath: "logs/periodic-x/123", wantJob: "periodic-x", wantB: "123",
+		},
+		{
+			name:     "core-ci route of gcsweb",
+			url:      "https://gcsweb-ci.apps.master.ci.devcluster.openshift.com/gcs/test-platform-results-public/logs/periodic-x/123/",
+			wantPath: "logs/periodic-x/123", wantJob: "periodic-x", wantB: "123",
+		},
+		{
+			name:     "old app.ci gcsweb host",
+			url:      "https://gcsweb-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/test-platform-results-public/pr-logs/pull/batch/pull-ci-x/7/artifacts/e2e/step/build-log.txt",
+			wantPath: "pr-logs/pull/batch/pull-ci-x/7", wantJob: "pull-ci-x", wantB: "7",
 		},
 		{
 			name:     "old bucket name",
@@ -157,7 +167,7 @@ func TestParseRunURL(t *testing.T) {
 			wantPath: "logs/branch-ci-x/456", wantJob: "branch-ci-x", wantB: "456",
 		},
 		{
-			name:     "redirect host with trailing slash",
+			name:     "gcsweb directory with trailing slash",
 			url:      "https://gcs.ci.openshift.org/gcs/test-platform-results-public/logs/periodic-x/123/",
 			wantPath: "logs/periodic-x/123", wantJob: "periodic-x", wantB: "123",
 		},
@@ -178,6 +188,9 @@ func TestParseRunURL(t *testing.T) {
 			}
 			if ref.Deck.Name != "public" {
 				t.Errorf("deck = %q, want public", ref.Deck.Name)
+			}
+			if got := ref.ObjectURL("finished.json"); !strings.HasPrefix(got, "https://gcs.ci.openshift.org/gcs/test-platform-results-public/") {
+				t.Errorf("ObjectURL = %q, want the current gcsweb host and bucket", got)
 			}
 		})
 	}

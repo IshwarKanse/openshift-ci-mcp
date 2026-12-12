@@ -38,28 +38,44 @@ type Deck struct {
 }
 
 // DefaultDecks are the decks known out of the box.
+//
+// Prow moved its decks and gcsweb from the app.ci cluster
+// (*.apps.ci.l2s4.p1.openshiftapps.com) to core-ci
+// (*.apps.master.ci.devcluster.openshift.com) on 2026-12-11. The app.ci
+// hosts no longer answer, but older links still name them, so they stay as
+// ExtraHosts: such runs are read from the current hosts, and no token is
+// sent to the old ones.
 var DefaultDecks = []Deck{
 	{
 		Name:      "public",
 		DeckURL:   "https://prow.ci.openshift.org",
-		GCSWebURL: "https://gcsweb-ci.apps.ci.l2s4.p1.openshiftapps.com",
+		GCSWebURL: "https://gcs.ci.openshift.org",
 		Buckets:   []string{"test-platform-results-public"},
 		// Jobs moved from test-platform-results to test-platform-results-public;
 		// deck still links to runs under the old name.
 		BucketAliases: []string{"test-platform-results"},
-		ExtraHosts:    []string{"gcs.ci.openshift.org", "storage.googleapis.com"},
+		ExtraHosts: []string{
+			"gcsweb-ci.apps.master.ci.devcluster.openshift.com", // the core-ci route of GCSWebURL
+			"gcsweb-ci.apps.ci.l2s4.p1.openshiftapps.com",
+			"storage.googleapis.com",
+		},
 	},
 	{
 		Name:      "qe-private",
-		DeckURL:   "https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com",
-		GCSWebURL: "https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com",
+		DeckURL:   "https://qe-private-deck-ci.apps.master.ci.devcluster.openshift.com",
+		GCSWebURL: "https://gcsweb-qe-private-deck-ci.apps.master.ci.devcluster.openshift.com",
 		Buckets:   []string{"qe-private-deck"},
-		TokenEnv:  DefaultTokenEnv,
+		ExtraHosts: []string{
+			"qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com",
+			"gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com",
+		},
+		TokenEnv: DefaultTokenEnv,
 	},
 }
 
 // DefaultTokenEnv is the environment variable read for the OAuth token of
-// the CI cluster (the token `oc whoami -t` prints after `oc login`).
+// the cluster that serves a deck (the token `oc whoami -t` prints after
+// `oc login` to that cluster).
 const DefaultTokenEnv = "OPENSHIFT_CI_TOKEN"
 
 // MergeDecks returns base with decks replaced by name or appended.
@@ -103,14 +119,29 @@ func ParseDecks(data string) ([]Deck, error) {
 type AuthError struct {
 	Deck     string
 	TokenEnv string
+	// Host is the deck's host, naming the cluster whose token it takes.
+	Host     string
 	Rejected bool
 }
 
 func (e *AuthError) Error() string {
-	if e.Rejected {
-		return fmt.Sprintf("deck %q rejected the token in %s; it may have expired. Log in to the CI cluster with oc login and set %s to the output of oc whoami -t", e.Deck, e.TokenEnv, e.TokenEnv)
+	cluster := "the cluster that serves the deck"
+	if e.Host != "" {
+		cluster = "the cluster that serves " + e.Host
 	}
-	return fmt.Sprintf("deck %q needs an OpenShift OAuth token for the CI cluster: log in with oc login and set %s to the output of oc whoami -t (a ServiceAccount token does not work)", e.Deck, e.TokenEnv)
+	if e.Rejected {
+		return fmt.Sprintf("deck %q rejected the token in %s: it may have expired, or be a token of another cluster. Log in to %s with oc login and set %s to the output of oc whoami -t (README: Private Prow Decks)", e.Deck, e.TokenEnv, cluster, e.TokenEnv)
+	}
+	return fmt.Sprintf("deck %q needs an OpenShift OAuth token of %s: log in to it with oc login and set %s to the output of oc whoami -t (a ServiceAccount token does not work; README: Private Prow Decks)", e.Deck, cluster, e.TokenEnv)
+}
+
+// authError returns the AuthError of deck d.
+func (d Deck) authError(rejected bool) *AuthError {
+	e := &AuthError{Deck: d.Name, TokenEnv: d.TokenEnv, Rejected: rejected}
+	if u, err := url.Parse(d.DeckURL); err == nil {
+		e.Host = u.Host
+	}
+	return e
 }
 
 // Bucket returns the bucket used to read objects of this deck.
@@ -369,7 +400,7 @@ func (c *prowClient) do(ctx context.Context, deck Deck, rawURL string) (*http.Re
 	if deck.TokenEnv != "" {
 		token = strings.TrimSpace(os.Getenv(deck.TokenEnv))
 		if token == "" {
-			return nil, &AuthError{Deck: deck.Name, TokenEnv: deck.TokenEnv}
+			return nil, deck.authError(false)
 		}
 		authHosts = deck.authHosts()
 		if containsHost(authHosts, req.URL.Host) {
@@ -405,7 +436,7 @@ func (c *prowClient) do(ctx context.Context, deck Deck, rawURL string) (*http.Re
 		var redirErr *redirectError
 		if deck.TokenEnv != "" && errors.As(err, &redirErr) {
 			// A rejected token is redirected to the OAuth login page.
-			return nil, &AuthError{Deck: deck.Name, TokenEnv: deck.TokenEnv, Rejected: true}
+			return nil, deck.authError(true)
 		}
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -413,7 +444,7 @@ func (c *prowClient) do(ctx context.Context, deck Deck, rawURL string) (*http.Re
 		strings.HasPrefix(resp.Request.URL.Path, "/oauth")) {
 		// A rejected token gets 401/403 or the OAuth login page.
 		resp.Body.Close()
-		return nil, &AuthError{Deck: deck.Name, TokenEnv: deck.TokenEnv, Rejected: true}
+		return nil, deck.authError(true)
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
